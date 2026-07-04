@@ -1,0 +1,133 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: scheduler_postgres
+    restart: always
+    environment:
+      POSTGRES_DB: jobsdb
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d jobsdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: scheduler_redis
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: scheduler_api
+    restart: always
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DB_URL=postgresql://postgres:postgres@postgres:5432/jobsdb?schema=public
+      - REDIS_URL=redis://redis:6379/0
+      - JWT_SECRET=super-secret-access-token-key-change-in-production
+      - JWT_REFRESH_SECRET=super-secret-refresh-token-key-change-in-production
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: apps/scheduler/Dockerfile
+    container_name: scheduler_daemon
+    restart: always
+    environment:
+      - NODE_ENV=production
+      - DB_URL=postgresql://postgres:postgres@postgres:5432/jobsdb?schema=public
+      - REDIS_URL=redis://redis:6379/0
+      - HEARTBEAT_INTERVAL_MS=5000
+      - HEARTBEAT_TIMEOUT_MS=15000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker-1:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+    container_name: scheduler_worker_1
+    restart: always
+    environment:
+      - NODE_ENV=production
+      - DB_URL=postgresql://postgres:postgres@postgres:5432/jobsdb?schema=public
+      - REDIS_URL=redis://redis:6379/0
+      - WORKER_CONCURRENCY=5
+      - WORKER_SHARDS=2
+      - WORKER_SHARD_ID=0
+      - HEARTBEAT_INTERVAL_MS=5000
+      - HEARTBEAT_TIMEOUT_MS=15000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker-2:
+    build:
+      context: .
+      dockerfile: apps/worker/Dockerfile
+    container_name: scheduler_worker_2
+    restart: always
+    environment:
+      - NODE_ENV=production
+      - DB_URL=postgresql://postgres:postgres@postgres:5432/jobsdb?schema=public
+      - REDIS_URL=redis://redis:6379/0
+      - WORKER_CONCURRENCY=5
+      - WORKER_SHARDS=2
+      - WORKER_SHARD_ID=1
+      - HEARTBEAT_INTERVAL_MS=5000
+      - HEARTBEAT_TIMEOUT_MS=15000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    container_name: scheduler_web
+    restart: always
+    ports:
+      - "80:80"
+    environment:
+      - PORT=80
+      - VITE_API_URL=http://localhost:3000
+    depends_on:
+      - api
+
+volumes:
+  postgres_data:
+  redis_data:
